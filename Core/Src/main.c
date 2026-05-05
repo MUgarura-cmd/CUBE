@@ -116,6 +116,19 @@ int RB_Read(RingBuffer_t *rb, uint8_t *data)
     return 1;
 }
 
+uint8_t is_valid_gyro_line(const char* line)
+{
+    int comma_count = 0;
+    int digit_count = 0;
+
+    for (int i = 0; line[i] != '\0'; i++)
+    {
+        if (line[i] == ',') comma_count++;
+        if (isdigit((unsigned char)line[i])) digit_count++;
+    }
+
+    return (comma_count == 2 && digit_count >= 3);
+}
 int main(void)
 {
 
@@ -168,22 +181,19 @@ int main(void)
 	              if (line_index > 0)
 	              {
 	                  line_buffer[line_index] = '\0';
-
-	                  float temp_gx, temp_gy, temp_gz;
-
-	                  if (sscanf(line_buffer, "%f,%f,%f",
-	                             &temp_gx, &temp_gy, &temp_gz) == 3)
+	                  /* Validate before parsing (prevents fragmented data issues) */
+	                  if (is_valid_gyro_line(line_buffer))
 	                  {
-	                      gx = temp_gx;
-	                      gy = temp_gy;
-	                      gz = temp_gz;
+	                	  float tx, ty, tz;
+	                	  if (sscanf(line_buffer, "%f,%f,%f", &tx, &ty, &tz) == 3)
+	                	  {
+	                		  gx = tx;
+	                		  gy = ty;
+	                		  gz = tz;
+	                		  printf("GYRO: X=%.6f Y=%.6f Z=%.6f\r\n", gx, gy, gz); }
+	                  }
 
-	                      printf("GYRO: X=%.6f Y=%.6f Z=%.6f\r\n", gx, gy, gz);
-	                  }
-	                  else
-	                  {
-	                      printf("PARSE FAIL: %s\r\n", line_buffer);
-	                  }
+
 
 	                  line_index = 0;
 	              }
