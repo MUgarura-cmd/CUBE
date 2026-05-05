@@ -49,16 +49,25 @@ DMA_HandleTypeDef hdma_usart1_rx;
 /* USER CODE BEGIN PV */
 #define RX_BUFFER_SIZE 256
 #define LINE_BUFFER_SIZE 128
+#define RING_BUFFER_SIZE 512
 
 uint8_t rx_buffer[RX_BUFFER_SIZE];
 char line_buffer[LINE_BUFFER_SIZE];
 
 uint16_t line_index = 0;
 
+
+//float gx, gy, gz;
+//volatile uint8_t new_data_flag = 0;
+//uint32_t parse_success_count = 0;
+//uint32_t parse_fail_count = 0;
+/* Ring Buffer */ typedef struct
+{ uint8_t buffer[RING_BUFFER_SIZE];
+volatile uint16_t head;
+volatile uint16_t tail;
+} RingBuffer_t; RingBuffer_t rxRing;
+/* Parsed values */
 float gx, gy, gz;
-volatile uint8_t new_data_flag = 0;
-uint32_t parse_success_count = 0;
-uint32_t parse_fail_count = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -78,30 +87,35 @@ int _write(int file, char *ptr, int len)
     HAL_UART_Transmit(&huart2, (uint8_t*)ptr, len, HAL_MAX_DELAY);
     return len;
 }
-uint8_t is_valid_gyro_line(const char* line)
+
+void RB_Init(RingBuffer_t *rb)
 {
-
-    int comma_count = 0;
-    int digit_count = 0;
-    int dot_count = 0;
-
-    for (int i = 0; line[i] != '\0'; i++)
-        {
-            if (line[i] == ',') comma_count++;
-            if (isdigit((unsigned char)line[i])) digit_count++;
-            if (line[i] == '.') dot_count++;
-        }
-
-
-    return (comma_count == 2 && digit_count >= 3 && strlen(line) > 10 && strlen(line) < 80);
+    rb->head = 0;
+    rb->tail = 0;
 }
 
-/* USER CODE END 0 */
+void RB_Write(RingBuffer_t *rb, uint8_t data)
+{
+    uint16_t next = (rb->head + 1) % RING_BUFFER_SIZE;
 
-/**
-  * @brief  The application entry point.
-  * @retval int
-  */
+    if (next != rb->tail)  // avoid overwrite
+    {
+        rb->buffer[rb->head] = data;
+        rb->head = next;
+    }
+}
+
+int RB_Read(RingBuffer_t *rb, uint8_t *data)
+{
+    if (rb->head == rb->tail)
+        return 0; // empty
+
+    *data = rb->buffer[rb->tail];
+    rb->tail = (rb->tail + 1) % RING_BUFFER_SIZE;
+
+    return 1;
+}
+
 int main(void)
 {
 
@@ -131,7 +145,7 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
-
+  RB_Init(&rxRing);
   /* Start UART1 DMA Receive */
   HAL_UARTEx_ReceiveToIdle_DMA(&huart1, rx_buffer, RX_BUFFER_SIZE);
 
@@ -143,19 +157,51 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
+  uint8_t c;
   while (1)
   {
-	  // Check if new gyro data has been parsed
-	  if (new_data_flag)
-	  {
-	      new_data_flag = 0;
-	      printf("GYRO: X=%.6f Y=%.6f Z=%.6f\r\n", gx, gy, gz);
-	  }
+
+	  while (RB_Read(&rxRing, &c))
+	      {
+	          if (c == '\n' || c == '\r')
+	          {
+	              if (line_index > 0)
+	              {
+	                  line_buffer[line_index] = '\0';
+
+	                  float temp_gx, temp_gy, temp_gz;
+
+	                  if (sscanf(line_buffer, "%f,%f,%f",
+	                             &temp_gx, &temp_gy, &temp_gz) == 3)
+	                  {
+	                      gx = temp_gx;
+	                      gy = temp_gy;
+	                      gz = temp_gz;
+
+	                      printf("GYRO: X=%.6f Y=%.6f Z=%.6f\r\n", gx, gy, gz);
+	                  }
+	                  else
+	                  {
+	                      printf("PARSE FAIL: %s\r\n", line_buffer);
+	                  }
+
+	                  line_index = 0;
+	              }
+	          }
+	          else if (c >= 32 && c <= 126)
+	          {
+	              if (line_index < LINE_BUFFER_SIZE - 1)
+	                  line_buffer[line_index++] = c;
+	              else
+	                  line_index = 0; // overflow reset
+	          }
+	      }
+
 
   /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	  // Check if new gyro data has been parsed
+
 
   }
   /* USER CODE END 3 */
@@ -312,94 +358,20 @@ static void MX_GPIO_Init(void)
 /* USER CODE BEGIN 4 */
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 {
-	if (huart == &huart1)
+	 if (huart == &huart1)
 	    {
 	        for (uint16_t i = 0; i < Size; i++)
 	        {
-	            char c = (char)rx_buffer[i];
-
-	            // Check for line termination
-	            if (c == '\n')
-	            {
-	                if (line_index > 0)  // Only process if we have data
-	                {
-	                    line_buffer[line_index] = '\0';
-
-	                    // Validate the line before trying to parse
-	                    if (is_valid_gyro_line(line_buffer))
-	                    {
-	                        // Try to parse the line as three comma-separated floats
-	                        float temp_gx, temp_gy, temp_gz;
-	                        int parsed = sscanf(line_buffer, "%f,%f,%f",
-	                                          &temp_gx, &temp_gy, &temp_gz);
-
-	                        if (parsed == 3)
-	                        {
-	                            // Sanity check: gyro values should be reasonable (< 100 rad/s)
-	                            if (temp_gx > -100.0f && temp_gx < 100.0f &&
-	                                temp_gy > -100.0f && temp_gy < 100.0f &&
-	                                temp_gz > -100.0f && temp_gz < 100.0f)
-	                            {
-	                                // Successfully parsed valid data
-	                                gx = temp_gx;
-	                                gy = temp_gy;
-	                                gz = temp_gz;
-	                                new_data_flag = 1;
-	                                parse_success_count++;
-	                            }
-	                            else
-	                            {
-	                                // Parsed but values are out of range
-	                                parse_fail_count++;
-	                            }
-	                        }
-	                        else
-	                        {
-	                            // Failed to parse
-	                            parse_fail_count++;
-	                        }
-	                    }
-	                    else
-	                    {
-	                        // Line doesn't look like valid gyro data (incomplete)
-	                        // Don't count as failure - likely fragmented message
-	                    }
-
-	                    line_index = 0; // Reset buffer for next line
-	                }
-	            }
-	            else if (c == '\r')
-	            {
-	                // Ignore carriage return, wait for \n
-	                continue;
-	            }
-	            else if (c >= 32 && c <= 126)  // Only store printable ASCII
-	            {
-	                // Store character
-	                if (line_index < LINE_BUFFER_SIZE - 1)
-	                {
-	                    line_buffer[line_index++] = c;
-	                }
-	                else
-	                {
-	                    // Buffer overflow - reset
-	                    line_index = 0;
-	                }
-	            }
-	            // Silently ignore other control characters
+	            RB_Write(&rxRing, rx_buffer[i]);
 	        }
 
-	        // Restart DMA
 	        HAL_UARTEx_ReceiveToIdle_DMA(&huart1, rx_buffer, RX_BUFFER_SIZE);
 	        __HAL_DMA_DISABLE_IT(&hdma_usart1_rx, DMA_IT_HT);
-    }
 }
-/* USER CODE END 4 */
+	 /* USER CODE END 4 */
 
-/**
-  * @brief  This function is executed in case of error occurrence.
-  * @retval None
-  */
+}
+
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
