@@ -18,12 +18,13 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include <string.h>
-#include <stdio.h>
-#include <ctype.h>
+
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <ctype.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -42,6 +43,8 @@
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
+TIM_HandleTypeDef htim3;
+
 UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
 DMA_HandleTypeDef hdma_usart1_rx;
@@ -61,13 +64,15 @@ uint16_t line_index = 0;
 //volatile uint8_t new_data_flag = 0;
 //uint32_t parse_success_count = 0;
 //uint32_t parse_fail_count = 0;
-/* Ring Buffer */ typedef struct
+/* Ring Buffer */
+typedef struct
 { uint8_t buffer[RING_BUFFER_SIZE];
 volatile uint16_t head;
 volatile uint16_t tail;
-} RingBuffer_t; RingBuffer_t rxRing;
+} RingBuffer_t;
+RingBuffer_t rxRing;
 /* Parsed values */
-float gx, gy, gz;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -76,6 +81,7 @@ static void MX_GPIO_Init(void);
 static void MX_DMA_Init(void);
 static void MX_USART1_UART_Init(void);
 static void MX_USART2_UART_Init(void);
+static void MX_TIM3_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -84,51 +90,46 @@ static void MX_USART2_UART_Init(void);
 /* USER CODE BEGIN 0 */
 int _write(int file, char *ptr, int len)
 {
-    HAL_UART_Transmit(&huart2, (uint8_t*)ptr, len, HAL_MAX_DELAY);
-    return len;
+	HAL_UART_Transmit(&huart2, (uint8_t*)ptr, len, HAL_MAX_DELAY);
+	return len;
 }
-
+/* Ring Buffer */
 void RB_Init(RingBuffer_t *rb)
 {
-    rb->head = 0;
-    rb->tail = 0;
+	rb->head = 0;
+	rb->tail = 0;
 }
-
 void RB_Write(RingBuffer_t *rb, uint8_t data)
 {
-    uint16_t next = (rb->head + 1) % RING_BUFFER_SIZE;
-
-    if (next != rb->tail)  // avoid overwrite
-    {
-        rb->buffer[rb->head] = data;
-        rb->head = next;
-    }
+	uint16_t next = (rb->head + 1) % RING_BUFFER_SIZE;
+	if (next != rb->tail)
+	{
+		rb->buffer[rb->head] = data;
+		rb->head = next;
+	}
 }
-
 int RB_Read(RingBuffer_t *rb, uint8_t *data)
 {
-    if (rb->head == rb->tail)
-        return 0; // empty
-
-    *data = rb->buffer[rb->tail];
-    rb->tail = (rb->tail + 1) % RING_BUFFER_SIZE;
-
-    return 1;
+	if (rb->head == rb->tail) return 0;
+	*data = rb->buffer[rb->tail];
+	rb->tail = (rb->tail + 1) % RING_BUFFER_SIZE;
+	return 1;
 }
+/* Servo control */
 
-uint8_t is_valid_gyro_line(const char* line)
+void Servo_SetAngle(int angle)
 {
-    int comma_count = 0;
-    int digit_count = 0;
-
-    for (int i = 0; line[i] != '\0'; i++)
-    {
-        if (line[i] == ',') comma_count++;
-        if (isdigit((unsigned char)line[i])) digit_count++;
-    }
-
-    return (comma_count == 2 && digit_count >= 3);
+if (angle < 0) angle = 0;
+if (angle > 180) angle = 180;
+uint16_t pulse = 1000 + (angle * 1000) / 180; // 1000–2000 us
+__HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, pulse);
 }
+/* USER CODE END 0 */
+
+/**
+  * @brief  The application entry point.
+  * @retval int
+  */
 int main(void)
 {
 
@@ -157,15 +158,18 @@ int main(void)
   MX_DMA_Init();
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
+  MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
   RB_Init(&rxRing);
+  /* Start PWM */
+  HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
   /* Start UART1 DMA Receive */
   HAL_UARTEx_ReceiveToIdle_DMA(&huart1, rx_buffer, RX_BUFFER_SIZE);
 
   /* Disable half transfer interrupt */
   __HAL_DMA_DISABLE_IT(&hdma_usart1_rx, DMA_IT_HT);
   //uint32_t last_stats_time = HAL_GetTick();
-
+ printf("Servo system ready\n");
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -181,16 +185,12 @@ int main(void)
 	              if (line_index > 0)
 	              {
 	                  line_buffer[line_index] = '\0';
-	                  /* Validate before parsing (prevents fragmented data issues) */
-	                  if (is_valid_gyro_line(line_buffer))
+	                  /* Command: SERVO:angle */
+	                  if (strncmp(line_buffer, "SERVO:", 6) == 0)
 	                  {
-	                	  float tx, ty, tz;
-	                	  if (sscanf(line_buffer, "%f,%f,%f", &tx, &ty, &tz) == 3)
-	                	  {
-	                		  gx = tx;
-	                		  gy = ty;
-	                		  gz = tz;
-	                		  printf("GYRO: X=%.6f Y=%.6f Z=%.6f\r\n", gx, gy, gz); }
+	                	  int angle = atoi(&line_buffer[6]);
+	                	  Servo_SetAngle(angle);
+	                	  printf("Servo -> %d deg\r\n", angle);
 	                  }
 
 
@@ -208,7 +208,7 @@ int main(void)
 	      }
 
 
-  /* USER CODE END WHILE */
+    /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
 
@@ -262,6 +262,65 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
+}
+
+/**
+  * @brief TIM3 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM3_Init(void)
+{
+
+  /* USER CODE BEGIN TIM3_Init 0 */
+
+  /* USER CODE END TIM3_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+  TIM_OC_InitTypeDef sConfigOC = {0};
+
+  /* USER CODE BEGIN TIM3_Init 1 */
+
+  /* USER CODE END TIM3_Init 1 */
+  htim3.Instance = TIM3;
+  htim3.Init.Prescaler = 84-1;
+  htim3.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim3.Init.Period = 20000-1;
+  htim3.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim3.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim3, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  if (HAL_TIM_PWM_Init(&htim3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim3, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sConfigOC.OCMode = TIM_OCMODE_PWM1;
+  sConfigOC.Pulse = 0;
+  sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
+  sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
+  if (HAL_TIM_PWM_ConfigChannel(&htim3, &sConfigOC, TIM_CHANNEL_1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM3_Init 2 */
+
+  /* USER CODE END TIM3_Init 2 */
+  HAL_TIM_MspPostInit(&htim3);
+
 }
 
 /**
@@ -378,10 +437,13 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 	        HAL_UARTEx_ReceiveToIdle_DMA(&huart1, rx_buffer, RX_BUFFER_SIZE);
 	        __HAL_DMA_DISABLE_IT(&hdma_usart1_rx, DMA_IT_HT);
 }
-	 /* USER CODE END 4 */
-
 }
+/* USER CODE END 4 */
 
+/**
+  * @brief  This function is executed in case of error occurrence.
+  * @retval None
+  */
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
